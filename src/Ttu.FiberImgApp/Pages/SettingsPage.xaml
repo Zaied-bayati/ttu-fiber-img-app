@@ -11,11 +11,11 @@
         <StackPanel Spacing="20" MaxWidth="720">
             <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
             <InfoBar
-                IsOpen="{x:Bind ViewModel.RestartRequired, Mode=OneWay}"
+                IsOpen="{x:Bind ViewModel.IsRunActive, Mode=OneWay}"
+                IsClosable="False"
                 Severity="Informational"
-                Title="Restart required"
-                Message="Restart the app for ZEN / stage connection changes to take effect."
-                IsClosable="True" />
+                Title="Sampling in progress"
+                Message="Camera and stage buttons are locked until the run finishes. You can still change settings and click Save: they are applied automatically when the run ends." />
             <TextBlock Text="{x:Bind ViewModel.Message, Mode=OneWay}" TextWrapping="WrapWholeWords" Foreground="DarkOrange" />
             <TextBlock Text="{x:Bind ViewModel.StageStatus, Mode=OneWay}" TextWrapping="WrapWholeWords" Opacity="0.85" />
             <TextBlock Text="{x:Bind ViewModel.CameraStatus, Mode=OneWay}" TextWrapping="WrapWholeWords" Opacity="0.85" />
@@ -25,7 +25,7 @@
             <TextBox Header="Gateway host" Text="{x:Bind ViewModel.ZenHost, Mode=TwoWay}" />
             <NumberBox Header="Gateway port (ZEN API Gateway default is 5002)" Value="{x:Bind ViewModel.ZenPort, Mode=TwoWay}" Minimum="1" Maximum="65535" SpinButtonPlacementMode="Inline" />
             <TextBlock Opacity="0.75" TextWrapping="WrapWholeWords"
-                       Text="Use the port shown on the ZEN API Gateway tray icon (default 5002). Do not use ZEN Client/Service ports such as 5024/5025. The app also tries 5002, 50051, and 5000 if the saved port does not answer. Turn off the ZEN simulator and restart after that change. In ZEN Blue, enable Tools → Options → ZEN API → Unsupervised API Mode so this app can start Live." />
+                       Text="Use the port shown on the ZEN API Gateway tray icon (default 5002). Do not use ZEN Client/Service ports such as 5024/5025. The app also tries 5002, 50051, and 5000 if the saved port does not answer. Changes take effect when you click Save settings; a connected camera reconnects automatically. In ZEN Blue, enable Tools → Options → ZEN API → Unsupervised API Mode so this app can start Live." />
             <ToggleSwitch Header="Stream all channels (recommended)" IsOn="{x:Bind ViewModel.ZenStreamAllChannels, Mode=TwoWay}" />
             <NumberBox
                 Header="Pixel stream channel (only used when Stream all channels is off)"
@@ -41,9 +41,9 @@
             <TextBox Header="Gateway certificate path (optional .pem/.crt)" Text="{x:Bind ViewModel.ZenCertificatePath, Mode=TwoWay}" TextWrapping="Wrap" />
             <ToggleSwitch Header="Allow untrusted certificate (lab only)" IsOn="{x:Bind ViewModel.ZenAllowUntrustedCertificate, Mode=TwoWay}" />
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="Connect camera" Command="{x:Bind ViewModel.ConnectCameraCommand}" />
-                <Button Content="Disconnect camera" Command="{x:Bind ViewModel.DisconnectCameraCommand}" />
-                <Button Content="Detect stream channel" Command="{x:Bind ViewModel.DetectStreamChannelCommand}" />
+                <Button Content="Connect camera" Command="{x:Bind ViewModel.ConnectCameraCommand}" IsEnabled="{x:Bind ViewModel.HardwareUnlocked, Mode=OneWay}" />
+                <Button Content="Disconnect camera" Command="{x:Bind ViewModel.DisconnectCameraCommand}" IsEnabled="{x:Bind ViewModel.HardwareUnlocked, Mode=OneWay}" />
+                <Button Content="Detect stream channel" Command="{x:Bind ViewModel.DetectStreamChannelCommand}" IsEnabled="{x:Bind ViewModel.HardwareUnlocked, Mode=OneWay}" />
             </StackPanel>
             <TextBlock
                 Text="{x:Bind ViewModel.ZenProbeResult, Mode=OneWay}"
@@ -57,8 +57,8 @@
             <TextBox Header="Serial number (optional)" Text="{x:Bind ViewModel.SerialNumber, Mode=TwoWay}" />
             <NumberBox Header="BSC202 channel" Value="{x:Bind ViewModel.Channel, Mode=TwoWay}" Minimum="1" Maximum="2" SpinButtonPlacementMode="Inline" />
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="Connect stage" Command="{x:Bind ViewModel.ConnectCommand}" />
-                <Button Content="Disconnect stage" Command="{x:Bind ViewModel.DisconnectCommand}" />
+                <Button Content="Connect stage" Command="{x:Bind ViewModel.ConnectCommand}" IsEnabled="{x:Bind ViewModel.HardwareUnlocked, Mode=OneWay}" />
+                <Button Content="Disconnect stage" Command="{x:Bind ViewModel.DisconnectCommand}" IsEnabled="{x:Bind ViewModel.HardwareUnlocked, Mode=OneWay}" />
             </StackPanel>
 
             <TextBlock Text="Travel limits (mm)" Style="{StaticResource SubtitleTextBlockStyle}" />
@@ -72,13 +72,16 @@
             <TextBlock Text="Manual move" Style="{StaticResource SubtitleTextBlockStyle}" />
             <NumberBox Header="Jog step (mm)" Value="{x:Bind ViewModel.JogStepMm, Mode=TwoWay}" Minimum="0.01" SmallChange="0.1" SpinButtonPlacementMode="Inline" />
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="Jog -" Command="{x:Bind ViewModel.JogCommand}" CommandParameter="-" />
-                <Button Content="Jog +" Command="{x:Bind ViewModel.JogCommand}" CommandParameter="+" />
-                <Button Content="Home" Command="{x:Bind ViewModel.HomeCommand}" />
+                <Button Content="Jog -" Command="{x:Bind ViewModel.JogCommand}" CommandParameter="-" IsEnabled="{x:Bind ViewModel.HardwareUnlocked, Mode=OneWay}" />
+                <Button Content="Jog +" Command="{x:Bind ViewModel.JogCommand}" CommandParameter="+" IsEnabled="{x:Bind ViewModel.HardwareUnlocked, Mode=OneWay}" />
+                <Button Content="Home" Command="{x:Bind ViewModel.HomeCommand}" IsEnabled="{x:Bind ViewModel.HardwareUnlocked, Mode=OneWay}" />
                 <Button Content="Stop" Command="{x:Bind ViewModel.StopCommand}" />
             </StackPanel>
             <NumberBox Header="Go to position (mm)" Value="{x:Bind ViewModel.GoToMm, Mode=TwoWay}" SmallChange="0.1" SpinButtonPlacementMode="Inline" />
-            <Button Content="Go to" Command="{x:Bind ViewModel.GoToCommand}" />
+            <Button Content="Go to" Command="{x:Bind ViewModel.GoToCommand}" IsEnabled="{x:Bind ViewModel.HardwareUnlocked, Mode=OneWay}" />
+
+            <TextBlock Text="Startup" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <ToggleSwitch Header="Connect the camera and stage when the app starts" IsOn="{x:Bind ViewModel.AutoConnectOnStartup, Mode=TwoWay}" />
 
             <TextBlock Text="Files" Style="{StaticResource SubtitleTextBlockStyle}" />
             <TextBox Header="Sessions folder" Text="{x:Bind ViewModel.SessionsRootPath, Mode=TwoWay}" TextWrapping="Wrap" />

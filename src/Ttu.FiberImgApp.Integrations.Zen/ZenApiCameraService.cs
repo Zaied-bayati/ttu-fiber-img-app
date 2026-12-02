@@ -51,6 +51,8 @@ public sealed class ZenApiCameraService : ICameraService, IZenClient, IAsyncDisp
     private readonly LiveRateMeter _rate = new(10_000);
     private volatile string _liveMode = string.Empty;
     private long _rateStatusAt;
+    private long _rateLoggedAt;
+    private long _firstFrameAt;
     private bool _rateLogged;
 
     public ZenApiCameraService(
@@ -199,6 +201,8 @@ public sealed class ZenApiCameraService : ICameraService, IZenClient, IAsyncDisp
             _liveFrames = 0;
             _liveMode = string.Empty;
             _rateStatusAt = 0;
+            _rateLoggedAt = 0;
+            _firstFrameAt = 0;
             _rateLogged = false;
             _rate.Reset();
             task = Task.Run(() => LiveRunAsync(experiment, metadata, experimentId, cts.Token), CancellationToken.None);
@@ -375,23 +379,41 @@ public sealed class ZenApiCameraService : ICameraService, IZenClient, IAsyncDisp
     private void ReportLiveRate(int totalFrames)
     {
         var now = Environment.TickCount64;
-        var fps = _rate.Add(now, out _);
+        var windowFps = _rate.Add(now, out _);
+        if (totalFrames == 1)
+            Interlocked.Exchange(ref _firstFrameAt, now);
+
         var mode = _liveMode;
-        if (fps <= 0 || mode.Length == 0 || now - Interlocked.Read(ref _rateStatusAt) < 1_000)
+        if (mode.Length == 0 || totalFrames < 2)
             return;
 
-        Interlocked.Exchange(ref _rateStatusAt, now);
-        lock (_gate) _status = $"{mode} - {fps:0.0} frames/s";
+        // Average since the first frame, so a slow view (a frame every 10+ seconds) still gets a number.
+        var elapsedMs = Math.Max(1, now - Interlocked.Read(ref _firstFrameAt));
+        var average = (totalFrames - 1) * 1000.0 / elapsedMs;
+        var fps = windowFps > 0 ? windowFps : average;
 
-        if (totalFrames >= 5 && !_rateLogged)
+        if (now - Interlocked.Read(ref _rateStatusAt) >= 1_000)
         {
-            _rateLogged = true;
-            var pipeline = Volatile.Read(ref _pipeline);
-            var detail = pipeline is null
-                ? string.Empty
-                : $" (ZEN snap {pipeline.LastAcquireMs} ms, read+show {pipeline.LastReadMs} ms, {pipeline.QueueDepth} waiting)";
-            _activityLog.Write("zen", $"Live view rate: {fps:0.0} frames/s{detail}");
+            Interlocked.Exchange(ref _rateStatusAt, now);
+            lock (_gate) _status = $"{mode} - {fps:0.0} frames/s";
         }
+
+        // First line after 5 frames (or 15 s if they are slow), then once a minute while live keeps running.
+        var due = _rateLogged
+            ? now - Interlocked.Read(ref _rateLoggedAt) >= 60_000
+            : totalFrames >= 5 || elapsedMs >= 15_000;
+        if (!due)
+            return;
+
+        _rateLogged = true;
+        Interlocked.Exchange(ref _rateLoggedAt, now);
+        var pipeline = Volatile.Read(ref _pipeline);
+        var detail = pipeline is null
+            ? string.Empty
+            : $" - ZEN snap {pipeline.LastAcquireMs} ms, read+show {pipeline.LastReadMs} ms, {pipeline.QueueDepth} waiting";
+        _activityLog.Write(
+            "zen",
+            $"Live view rate: {fps:0.00} frames/s (a new image every {1 / fps:0.0} s, {totalFrames} shown so far{detail})");
     }
 
     private static string BuildLiveFailureMessage(string reason) =>

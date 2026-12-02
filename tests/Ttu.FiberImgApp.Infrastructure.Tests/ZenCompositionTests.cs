@@ -19,8 +19,10 @@ public class ZenCompositionTests
 
         var camera = provider.GetRequiredService<ICameraService>();
 
-        Assert.IsType<ZenApiCameraService>(camera);
+        var switchable = Assert.IsType<SwitchableCameraService>(camera);
+        Assert.False(switchable.UsesSimulator);
         Assert.Same(camera, provider.GetRequiredService<IZenClient>());
+        Assert.Contains(provider.GetServices<ILiveReconfigurable>(), d => ReferenceEquals(d, camera));
     }
 
     [Fact]
@@ -28,7 +30,7 @@ public class ZenCompositionTests
     {
         await using var provider = Build(realZen: true, extraDecoder: false);
 
-        Assert.IsType<ZenApiCameraService>(provider.GetRequiredService<ICameraService>());
+        Assert.False(Assert.IsType<SwitchableCameraService>(provider.GetRequiredService<ICameraService>()).UsesSimulator);
     }
 
     [Fact]

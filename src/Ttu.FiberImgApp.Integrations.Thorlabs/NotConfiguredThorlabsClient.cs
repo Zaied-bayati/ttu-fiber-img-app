@@ -11,13 +11,12 @@ public static class ThorlabsServiceCollectionExtensions
     {
         services.AddSingleton<SimulatedThorlabsClient>();
         services.AddSingleton<XaThorlabsClient>();
-        services.AddSingleton<IThorlabsClient>(sp =>
-        {
-            var options = sp.GetRequiredService<IOptions<ThorlabsOptions>>().Value;
-            return options.UseSimulator
-                ? sp.GetRequiredService<SimulatedThorlabsClient>()
-                : sp.GetRequiredService<XaThorlabsClient>();
-        });
+        services.AddSingleton(sp => new SwitchableThorlabsClient(
+            () => sp.GetRequiredService<SimulatedThorlabsClient>(),
+            () => sp.GetRequiredService<XaThorlabsClient>(),
+            sp.GetRequiredService<IOptions<ThorlabsOptions>>()));
+        services.AddSingleton<IThorlabsClient>(sp => sp.GetRequiredService<SwitchableThorlabsClient>());
+        services.AddSingleton<ILiveReconfigurable>(sp => sp.GetRequiredService<SwitchableThorlabsClient>());
         return services;
     }
 }

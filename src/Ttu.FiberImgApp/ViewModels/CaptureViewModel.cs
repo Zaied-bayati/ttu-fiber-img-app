@@ -11,6 +11,7 @@ using Ttu.FiberImgApp.Core.Configuration;
 using Ttu.FiberImgApp.Core.Imaging;
 using Ttu.FiberImgApp.Core.Models;
 using Ttu.FiberImgApp.Core.Sampling;
+using Ttu.FiberImgApp.Infrastructure.Sampling;
 using Ttu.FiberImgApp.Windows;
 using Windows.Storage.Streams;
 
@@ -35,6 +36,12 @@ public partial class CaptureViewModel : ObservableObject
     private bool _subscribed;
     private int _positionPollInFlight;
     private int _samplingRun;
+    private readonly HardwareRunGuard _guard;
+    private readonly UiStateStore _uiState;
+    private bool _sessionSaved;
+    private bool _autoConnectDone;
+    private long _bytesPerImage = DiskSpace.DefaultBytesPerImage;
+    private string? _zenImageFolder;
 
     public CaptureViewModel(
         ICameraService camera,
@@ -44,7 +51,9 @@ public partial class CaptureViewModel : ObservableObject
         AppSettingsState settings,
         IOptions<ThorlabsOptions> thorlabsOptions,
         IOptions<CaptureOptions> captureOptions,
-        IActivityLog log)
+        IActivityLog log,
+        HardwareRunGuard guard,
+        UiStateStore uiState)
     {
         _camera = camera;
         _stage = stage;
@@ -52,8 +61,16 @@ public partial class CaptureViewModel : ObservableObject
         _export = export;
         _settings = settings;
         _log = log;
+        _guard = guard;
+        _uiState = uiState;
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         _settings.LoadFrom(thorlabsOptions.Value, captureOptions.Value);
+        ImageCount = _uiState.ImageCount;
+        _guard.DeferredSettingsApplied += (_, message) => _dispatcher.TryEnqueue(() =>
+        {
+            BannerMessage = message;
+            RefreshStatus();
+        });
         EnsureFrameSubscription();
         RefreshStatus();
 
@@ -86,11 +103,17 @@ public partial class CaptureViewModel : ObservableObject
 
     public bool HasBanner => !string.IsNullOrWhiteSpace(BannerMessage);
 
-    public bool CanBeginSampling => !IsBusy;
+    public bool CanBeginSampling => !IsBusy && !IsReturningStage;
 
     partial void OnBannerMessageChanged(string value) => OnPropertyChanged(nameof(HasBanner));
 
     partial void OnIsBusyChanged(bool value) => OnPropertyChanged(nameof(CanBeginSampling));
+
+    partial void OnIsReturningStageChanged(bool value) => OnPropertyChanged(nameof(CanBeginSampling));
+
+    /// <summary>True while the stage drives back to the start position after a run.</summary>
+    [ObservableProperty]
+    public partial bool IsReturningStage { get; set; }
 
     [ObservableProperty]
     public partial bool IsBusy { get; set; }
@@ -111,6 +134,18 @@ public partial class CaptureViewModel : ObservableObject
     public partial string SpacingSummary { get; set; } = string.Empty;
 
     public SamplingSession? CurrentSession { get; private set; }
+
+    /// <summary>True when the review holds images that have not been saved yet.</summary>
+    public bool HasUnsavedImages => CurrentSession is not null && !_sessionSaved && ReviewImages.Count > 0;
+
+    /// <summary>
+    /// Asked before Begin Sampling replaces unsaved images; the page answers with a dialog (save first / discard /
+    /// cancel). Returns true to go ahead with the new run.
+    /// </summary>
+    public Func<int, Task<bool>>? ConfirmReplaceUnsavedAsync { get; set; }
+
+    /// <summary>Message shown when a button would touch the hardware while a run is using it.</summary>
+    private const string RunInProgressMessage = "Sampling is running. Wait for it to finish, or press Cancel.";
 
     partial void OnImageCountChanged(double value) => UpdateSpacingSummary();
 
@@ -185,6 +220,12 @@ public partial class CaptureViewModel : ObservableObject
     [RelayCommand]
     private async Task ConnectCameraAsync()
     {
+        if (_guard.IsRunActive)
+        {
+            BannerMessage = RunInProgressMessage;
+            return;
+        }
+
         BannerMessage = string.Empty;
         IsBusy = true;
         Trace("Connect camera...");
@@ -210,6 +251,12 @@ public partial class CaptureViewModel : ObservableObject
     [RelayCommand]
     private async Task StartLiveAsync()
     {
+        if (_guard.IsRunActive)
+        {
+            BannerMessage = RunInProgressMessage;
+            return;
+        }
+
         BannerMessage = string.Empty;
         IsBusy = true;
         Trace("Start live...");
@@ -337,6 +384,12 @@ public partial class CaptureViewModel : ObservableObject
     [RelayCommand]
     private async Task ConnectStageAsync()
     {
+        if (_guard.IsRunActive)
+        {
+            BannerMessage = RunInProgressMessage;
+            return;
+        }
+
         BannerMessage = string.Empty;
         IsBusy = true;
         await Task.Yield();
@@ -364,6 +417,12 @@ public partial class CaptureViewModel : ObservableObject
     [RelayCommand]
     private async Task HomeStageAsync()
     {
+        if (_guard.IsRunActive)
+        {
+            BannerMessage = RunInProgressMessage;
+            return;
+        }
+
         BannerMessage = string.Empty;
         IsBusy = true;
         await Task.Yield();
@@ -390,6 +449,9 @@ public partial class CaptureViewModel : ObservableObject
     private async Task BeginSamplingAsync()
     {
         BannerMessage = string.Empty;
+        if (HasUnsavedImages && ConfirmReplaceUnsavedAsync is { } confirm && !await confirm(ReviewImages.Count))
+            return;
+
         if (!_stage.IsConnected)
         {
             BannerMessage = "Connect the stage first (button above or Settings).";
@@ -406,15 +468,29 @@ public partial class CaptureViewModel : ObservableObject
             }
         }
 
+        var count = Math.Max(2, (int)Math.Round(ImageCount));
+        if (!HasRoomFor(count))
+            return;
+
         if (Interlocked.CompareExchange(ref _samplingRun, 1, 0) != 0)
             return;
 
-        var count = Math.Max(2, (int)Math.Round(ImageCount));
+        var run = _guard.TryBeginRun();
+        if (run is null)
+        {
+            Interlocked.Exchange(ref _samplingRun, 0);
+            BannerMessage = "Saved settings are being applied to the camera and stage. Try again in a moment.";
+            return;
+        }
+
+        _uiState.ImageCount = count;
+        _uiState.Save();
         IsBusy = true;
         await Task.Yield();
         IsReviewVisible = false;
         ReviewImages.Clear();
         CurrentSession = null;
+        _sessionSaved = false;
         Trace($"Begin sampling ({count} images, {_settings.MinMm:0.###}-{_settings.MaxMm:0.###} mm)...");
         _runCts = new CancellationTokenSource();
         var progress = new Progress<SamplingProgress>(p =>
@@ -436,6 +512,7 @@ public partial class CaptureViewModel : ObservableObject
 
             await ShowReviewAsync(CurrentSession).ConfigureAwait(true);
             ProgressMessage = $"Done — {CurrentSession.Images.Count} images. Double-click a tile to fullscreen.";
+            await ReturnStageToStartAsync(CurrentSession.Images.Count, _runCts.Token).ConfigureAwait(true);
         }
         catch (SamplingIncompleteException ex)
         {
@@ -459,14 +536,84 @@ public partial class CaptureViewModel : ObservableObject
         }
         finally
         {
+            run.Dispose(); // settings saved during the run are applied now
             Interlocked.Exchange(ref _samplingRun, 0);
             IsBusy = false;
             RefreshStatus();
         }
     }
 
+    /// <summary>
+    /// Refuses to start a run that will not fit on disk, and warns when space is getting low. Images are written once
+    /// into ZEN's image folder while sampling and again into the session folder when saved.
+    /// </summary>
+    private bool HasRoomFor(int imageCount)
+    {
+        var needs = DiskSpace.Requirements(imageCount, _bytesPerImage, _settings.EffectiveSessionsRoot, _zenImageFolder);
+        string? warning = null;
+        foreach (var (drive, needed) in needs)
+        {
+            if (DiskSpace.FreeBytes(drive) is not { } free)
+                continue;
+
+            if (free < needed + DiskSpace.SafetyMarginBytes)
+            {
+                BannerMessage =
+                    $"Not enough disk space on {drive}: {DiskSpace.Gb(free)} free, and this run needs about {DiskSpace.Gb(needed)}. " +
+                    "Free up space or take fewer images.";
+                Trace(BannerMessage);
+                return false;
+            }
+
+            if (free < (needed * 5) + (10L * 1024 * 1024 * 1024))
+                warning = $"Disk space is getting low on {drive}: {DiskSpace.Gb(free)} free.";
+        }
+
+        if (warning is not null)
+        {
+            BannerMessage = warning;
+            Trace(warning);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// After a completed run, drives the stage back to the start of the travel range (the minimum, normally 0 mm) so
+    /// the next sample can begin straight away. The review images are already shown and can be saved meanwhile.
+    /// </summary>
+    private async Task ReturnStageToStartAsync(int imageCount, CancellationToken token)
+    {
+        var start = _settings.MinMm;
+        IsReturningStage = true;
+        ProgressMessage = $"Done — {imageCount} images. Returning the stage to {start:0.###} mm for the next sample…";
+        Trace($"Returning stage to {start:0.###} mm");
+        try
+        {
+            await _stage.MoveAbsoluteAsync(start, token).ConfigureAwait(true);
+            ProgressMessage = $"Done — {imageCount} images. Stage is back at {_stage.PositionMm:0.###} mm, ready for the next sample.";
+            Trace(ProgressMessage);
+        }
+        catch (OperationCanceledException)
+        {
+            ProgressMessage = $"Done — {imageCount} images. Return to {start:0.###} mm was cancelled.";
+            Trace(ProgressMessage);
+        }
+        catch (Exception ex)
+        {
+            BannerMessage = $"The images are ready, but the stage could not return to {start:0.###} mm: {ex.Message}";
+            Trace($"Return to start failed: {ex.Message}");
+        }
+        finally
+        {
+            IsReturningStage = false;
+            RefreshStatus();
+        }
+    }
+
     private async Task ShowReviewAsync(SamplingSession session)
     {
+        LearnImageSize(session);
         ReviewImages.Clear();
         foreach (var image in session.Images)
         {
@@ -479,6 +626,35 @@ public partial class CaptureViewModel : ObservableObject
             PreviewImage = ReviewImages[^1].Thumbnail;
             ShowPlaceholderOverlay = false;
         }
+    }
+
+    /// <summary>Uses the files a run actually produced to size the disk-space check for the next run.</summary>
+    private void LearnImageSize(SamplingSession session)
+    {
+        var first = session.Images.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.CziPath));
+        if (first?.CziPath is { } czi)
+            _zenImageFolder = Path.GetDirectoryName(czi);
+
+        var image = first ?? session.Images.FirstOrDefault();
+        if (image is null)
+            return;
+
+        long bytes = image.PngBytes?.Length ?? 0;
+        foreach (var path in new[] { image.CziPath, image.TiffPath, image.BmpPath })
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                    bytes += new FileInfo(path).Length;
+            }
+            catch (IOException)
+            {
+                // Keep the estimate we have.
+            }
+        }
+
+        if (bytes > 0)
+            _bytesPerImage = bytes;
     }
 
     [RelayCommand]
@@ -499,12 +675,26 @@ public partial class CaptureViewModel : ObservableObject
     public string BuildDefaultSessionName() =>
         (CurrentSession?.StartedAt ?? DateTimeOffset.Now).ToLocalTime().ToString("yyyy-MM-dd_HH-mm-ss");
 
-    public async Task SaveSessionWithNameAsync(string? customName)
+    /// <summary>Next folder name after the last one saved (beard_007 → beard_008), or the date and time.</summary>
+    public string SuggestFolderName()
+    {
+        var next = SampleNameSuggester.Next(_uiState.LastFolderName);
+        return next.Length > 0 ? next : BuildDefaultSessionName();
+    }
+
+    /// <summary>Next image name after the last one saved, or blank (meaning: use the folder name).</summary>
+    public string SuggestImageName() => SampleNameSuggester.Next(_uiState.LastImageName);
+
+    /// <summary>Number of images currently kept for saving.</summary>
+    public int KeptImageCount => ReviewImages.Count;
+
+    /// <returns>True when the session was saved.</returns>
+    public async Task<bool> SaveSessionWithNameAsync(string? customName, string? imageName = null)
     {
         if (CurrentSession is null)
         {
             BannerMessage = "Nothing to save yet.";
-            return;
+            return false;
         }
 
         foreach (var item in ReviewImages)
@@ -517,14 +707,18 @@ public partial class CaptureViewModel : ObservableObject
             foreach (var image in CurrentSession.Images)
                 image.Keep = keptIds.Contains(image.Id);
 
-            var folder = await _export.SaveSessionAsync(CurrentSession, customName);
+            var folder = await _export.SaveSessionAsync(CurrentSession, customName, imageName);
+            _sessionSaved = true;
+            RememberNames(customName, imageName);
             BannerMessage = $"Saved to: {folder}";
-            ProgressMessage = "Session saved.";
+            ProgressMessage = IsReturningStage ? "Session saved. The stage is still returning to the start…" : "Session saved. Ready for the next sample.";
             Trace(BannerMessage);
+            return true;
         }
         catch (Exception ex)
         {
             BannerMessage = ex.Message;
+            return false;
         }
         finally
         {
@@ -532,14 +726,101 @@ public partial class CaptureViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
-    private void DiscardSession()
+    /// <summary>Remembers the names typed (not the automatic date-time name) so the next save can suggest the next ones.</summary>
+    private void RememberNames(string? folderName, string? imageName)
     {
+        var folder = folderName?.Trim() ?? string.Empty;
+        _uiState.LastFolderName = folder == BuildDefaultSessionName() ? string.Empty : folder;
+        _uiState.LastImageName = imageName?.Trim() ?? string.Empty;
+        _uiState.Save();
+    }
+
+    /// <summary>
+    /// Throws the current review away. Images that were never saved are deleted from ZEN's image folder too, so
+    /// discarded runs do not fill the disk.
+    /// </summary>
+    public void DiscardSession()
+    {
+        var removed = 0;
+        if (CurrentSession is not null && !_sessionSaved)
+            removed = _export.DeleteWorkingFiles(CurrentSession);
+
         CurrentSession = null;
+        _sessionSaved = false;
         ReviewImages.Clear();
         IsReviewVisible = false;
         ProgressMessage = "Session discarded.";
         BannerMessage = string.Empty;
+        if (removed > 0)
+            Trace($"Session discarded; deleted {removed} unsaved image files.");
+    }
+
+    /// <summary>
+    /// Connects the stage and the camera once when the app starts (if enabled in Settings), so a session can begin
+    /// with Begin Sampling straight away.
+    /// </summary>
+    public async Task AutoConnectOnceAsync()
+    {
+        if (_autoConnectDone || !_settings.AutoConnectOnStartup)
+            return;
+        _autoConnectDone = true;
+
+        if (_stage.IsConnected && _camera.IsConnected)
+            return;
+
+        IsBusy = true;
+        ProgressMessage = "Connecting the stage and camera…";
+        Trace("Auto-connect at startup...");
+        var problems = new List<string>();
+        try
+        {
+            if (!_stage.IsConnected)
+            {
+                try
+                {
+                    await _stage.ApplyMotionParametersAsync(_settings.VelocityMmPerSec, _settings.AccelerationMmPerSec2).ConfigureAwait(true);
+                    if (!await _stage.ConnectAsync().ConfigureAwait(true))
+                        problems.Add($"stage: {_stage.Status}");
+                }
+                catch (Exception ex)
+                {
+                    problems.Add($"stage: {ex.Message}");
+                }
+
+                Trace(_stage.Status);
+            }
+
+            if (!_camera.IsConnected)
+            {
+                try
+                {
+                    if (!await _camera.ConnectAsync().ConfigureAwait(true))
+                        problems.Add($"camera: {_camera.Status}");
+                }
+                catch (Exception ex)
+                {
+                    problems.Add($"camera: {ex.Message}");
+                }
+
+                Trace(_camera.Status);
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+            RefreshStatus();
+        }
+
+        if (problems.Count == 0)
+        {
+            ProgressMessage = "Stage and camera connected. Ready when you are.";
+        }
+        else
+        {
+            ProgressMessage = "Ready when you are.";
+            BannerMessage = "Could not connect automatically. " + string.Join(" | ", problems) +
+                            " Use the Connect buttons, or turn off auto-connect in Settings → Startup.";
+        }
     }
 
     private void OnFrameReceived(object? sender, CameraFrameEventArgs e)

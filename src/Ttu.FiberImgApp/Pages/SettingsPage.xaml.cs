@@ -13,7 +13,11 @@ public sealed partial class SettingsPage : Page
     {
         ViewModel = App.Services.GetRequiredService<SettingsViewModel>();
         InitializeComponent();
-        Loaded += (_, _) => ZenTokenBox.Password = ViewModel.ZenApiToken ?? string.Empty;
+        Loaded += (_, _) =>
+        {
+            ZenTokenBox.Password = ViewModel.ZenApiToken ?? string.Empty;
+            ViewModel.Refresh();
+        };
     }
 
     private void ZenTokenBox_PasswordChanged(object sender, RoutedEventArgs e)

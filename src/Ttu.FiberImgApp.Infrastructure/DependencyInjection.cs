@@ -46,6 +46,8 @@ public static class DependencyInjection
         services.AddSingleton<IActivityLog, ActivityLogService>();
         services.AddSingleton<ISamplingService, SamplingService>();
         services.AddSingleton<ISessionExportService, SessionExportService>();
+        services.AddSingleton<HardwareRunGuard>();
+        services.AddSingleton(_ => new UiStateStore());
 
         return services;
     }

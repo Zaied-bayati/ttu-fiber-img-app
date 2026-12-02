@@ -83,7 +83,8 @@ public partial class App : Application
                 services.AddZenIntegration();
                 services.AddThorlabsIntegration();
                 services.AddSingleton<CaptureViewModel>();
-                services.AddTransient<SettingsViewModel>();
+                // One instance for the app's lifetime, so settings saved during a run are still shown when you come back.
+                services.AddSingleton<SettingsViewModel>();
             })
             .Build();
     }

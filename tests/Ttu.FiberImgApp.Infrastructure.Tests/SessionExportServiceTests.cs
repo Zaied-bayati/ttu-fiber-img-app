@@ -174,6 +174,86 @@ public sealed class SessionExportServiceTests
     }
 
     [Fact]
+    public async Task Images_are_named_after_the_chosen_image_name_and_numbered_in_order()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fiberimg-export-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var czi = Path.Combine(root, "source.czi");
+        await File.WriteAllTextAsync(czi, "czi");
+
+        try
+        {
+            var settings = new AppSettingsState { SessionsRootPath = root };
+            var sut = new SessionExportService(Options.Create(new CaptureOptions()), settings, NullLogger<SessionExportService>.Instance);
+            var session = MakeSession(DateTimeOffset.Parse("2026-12-02T10:00:00-06:00"), Guid.NewGuid(), imageCount: 3);
+            session.Images[0].CziPath = czi;
+
+            var folder = await sut.SaveSessionAsync(session, customName: "Bale 12", imageName: "beardA");
+
+            Assert.Equal("Bale 12", Path.GetFileName(folder));
+            Assert.Equal(
+                ["beardA_1.png", "beardA_2.png", "beardA_3.png"],
+                Directory.GetFiles(folder, "*.png").Select(f => Path.GetFileName(f)).Order().ToArray());
+            Assert.True(File.Exists(Path.Combine(folder, "beardA_1.czi")));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Numbering_has_no_gaps_when_images_were_deleted_in_review()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fiberimg-export-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+
+        try
+        {
+            var settings = new AppSettingsState { SessionsRootPath = root };
+            var sut = new SessionExportService(Options.Create(new CaptureOptions()), settings, NullLogger<SessionExportService>.Instance);
+            var session = MakeSession(DateTimeOffset.Parse("2026-12-02T10:00:00-06:00"), Guid.NewGuid(), imageCount: 3);
+            session.Images[1].Keep = false; // deleted in review
+
+            var folder = await sut.SaveSessionAsync(session, imageName: "s");
+
+            Assert.Equal(["s_1.png", "s_2.png"], Directory.GetFiles(folder, "*.png").Select(f => Path.GetFileName(f)).Order().ToArray());
+            var json = await File.ReadAllTextAsync(Path.Combine(folder, "session.json"));
+            Assert.Contains("\"ImageName\": \"s\"", json);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_blank_image_name_uses_the_folder_name_and_bad_characters_are_replaced()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fiberimg-export-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+
+        try
+        {
+            var settings = new AppSettingsState { SessionsRootPath = root };
+            var sut = new SessionExportService(Options.Create(new CaptureOptions()), settings, NullLogger<SessionExportService>.Instance);
+
+            var blank = await sut.SaveSessionAsync(MakeSession(DateTimeOffset.Now, Guid.NewGuid()), customName: "Trial 3", imageName: "  ");
+            var bad = await sut.SaveSessionAsync(MakeSession(DateTimeOffset.Now, Guid.NewGuid()), customName: "Trial 4", imageName: "a/b:c");
+
+            Assert.True(File.Exists(Path.Combine(blank, "Trial 3_1.png")));
+            Assert.True(File.Exists(Path.Combine(bad, "a_b_c_1.png")));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void BmpWriter_TruncatesGray16ToHighByte()
     {
         var path = Path.Combine(Path.GetTempPath(), "fiberimg-export-tests", Guid.NewGuid().ToString("N") + ".bmp");
@@ -290,7 +370,7 @@ public sealed class SessionExportServiceTests
         }
     }
 
-    private static SamplingSession MakeSession(DateTimeOffset startedAt, Guid id)
+    private static SamplingSession MakeSession(DateTimeOffset startedAt, Guid id, int imageCount = 1)
     {
         var session = new SamplingSession
         {
@@ -298,16 +378,20 @@ public sealed class SessionExportServiceTests
             StartedAt = startedAt,
             MinMm = 0,
             MaxMm = 10,
-            RequestedCount = 1
+            RequestedCount = imageCount
         };
-        session.Images.Add(new CapturedImage
+        for (var i = 1; i <= imageCount; i++)
         {
-            Index = 1,
-            PositionMm = 0,
-            CapturedAt = startedAt,
-            PngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47 },
-            Keep = true
-        });
+            session.Images.Add(new CapturedImage
+            {
+                Index = i,
+                PositionMm = (i - 1) * 5,
+                CapturedAt = startedAt.AddSeconds(i),
+                PngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47 },
+                Keep = true
+            });
+        }
+
         return session;
     }
 }

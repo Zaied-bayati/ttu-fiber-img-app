@@ -70,6 +70,9 @@ public sealed class CaptureOptions
 
     /// <summary>Empty = Documents\TTU\FiberImgApp\Sessions</summary>
     public string SessionsRootPath { get; set; } = string.Empty;
+
+    /// <summary>Connect the stage and the camera automatically when the app starts.</summary>
+    public bool AutoConnectOnStartup { get; set; } = true;
 }
 
 public sealed class UpdatesOptions

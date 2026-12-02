@@ -133,7 +133,7 @@
                             <TextBlock Text="Save session to folder" />
                         </StackPanel>
                     </Button>
-                    <Button Content="Discard session" Command="{x:Bind ViewModel.DiscardSessionCommand}" />
+                    <Button Content="Discard session" Click="DiscardSessionButton_Click" />
                 </StackPanel>
             </StackPanel>
         </StackPanel>

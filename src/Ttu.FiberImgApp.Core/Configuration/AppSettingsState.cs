@@ -14,6 +14,7 @@ public sealed class AppSettingsState
     public double AccelerationMmPerSec2 { get; set; } = 10;
     public double JogStepMm { get; set; } = 1;
     public string SessionsRootPath { get; set; } = string.Empty;
+    public bool AutoConnectOnStartup { get; set; } = true;
 
     public static string GetDefaultSessionsRoot() =>
         Path.Combine(
@@ -38,6 +39,7 @@ public sealed class AppSettingsState
         AccelerationMmPerSec2 = thorlabs.AccelerationMmPerSec2;
         JogStepMm = thorlabs.JogStepMm;
         SessionsRootPath = capture.SessionsRootPath;
+        AutoConnectOnStartup = capture.AutoConnectOnStartup;
     }
 
     public void CopyTo(ThorlabsOptions thorlabs, CaptureOptions capture)
@@ -51,5 +53,6 @@ public sealed class AppSettingsState
         thorlabs.AccelerationMmPerSec2 = AccelerationMmPerSec2;
         thorlabs.JogStepMm = JogStepMm;
         capture.SessionsRootPath = SessionsRootPath;
+        capture.AutoConnectOnStartup = AutoConnectOnStartup;
     }
 }
